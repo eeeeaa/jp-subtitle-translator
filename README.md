@@ -20,7 +20,7 @@ The other translation languages and LibreTranslate still work as in the original
 1. Install [Ollama](https://ollama.com) and download a model. A model that can read images gives the best results.
 2. In **Settings**, set the spoken language to Japanese and choose a Whisper model.
 3. Turn on **Translate** and set **Translator** to **Local AI (Ollama)**.
-4. Under **AI Model**, choose the model that you downloaded. The default, `gemma4-jp`, is only a local name and cannot be downloaded.
+4. Under **AI Model**, choose the model that you downloaded. The default, `gemma4-jp`, is a local name and cannot be downloaded. [Tested models](#tested-models) names a model that you can download.
 5. On the **Input** page, add your videos and start processing.
 
 For a video named `Example.mp4`, you get this folder:
@@ -34,6 +34,25 @@ Example/
 ```
 
 To correct a name, edit it in `Example.context.json`, turn on **Reuse Existing Files**, and process the video again. The app keeps the transcript and repeats only the translation.
+
+## Tested models
+
+This fork was tested with one model for each step:
+
+| Step | Model | Runs in |
+| --- | --- | --- |
+| **Transcription** (Japanese speech to Japanese text) | [efwkjn/whisper-ja-1.5B](https://huggingface.co/efwkjn/whisper-ja-1.5B), converted to `ggml-whisper-ja-1.5B.bin` | The app, through whisper.cpp |
+| **Translation** (Japanese text to English subtitles) | A community Q4_0 build of [Gemma 4 12B](https://huggingface.co/google/gemma-4-12B-it), named `gemma4-jp` | Ollama |
+
+Other Whisper and Ollama models may work, but they were not tested with this fork.
+
+**Transcription model.** The app needs a Whisper model in ggml format, and the model page does not offer one. Convert the model with the [whisper.cpp conversion script](https://github.com/ggml-org/whisper.cpp/tree/master/models#fine-tuned-models). Then select the `.bin` file in **Settings**.
+
+**Translation model.** The closest model in the Ollama library is the standard build of Gemma 4 12B, which was not tested with this fork. Download it with this command, then choose it under **AI Model**:
+
+```bash
+ollama pull gemma4:12b-it-qat
+```
 
 ## Limits
 
