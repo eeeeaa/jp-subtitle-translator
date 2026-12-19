@@ -1,10 +1,13 @@
 #pragma once
+#include "../core/TranscriptionEngine.h"
 #include "Job.h"
 #include <QObject>
 #include <QRunnable>
 #include <atomic>
 #include <memory>
+#include <optional>
 
+class OllamaClient;
 
 class ProcessingWorker : public QObject, public QRunnable {
   Q_OBJECT
@@ -21,11 +24,20 @@ signals:
   void failed(int jobId, const QString &error);
 
 private:
+  // Each step reports its own failure and returns false to end the job.
+  bool checkAiServer(OllamaClient &client);
+  bool loadTranscript(QList<TranscriptSegment> &segments);
   bool extractAudio(const QString &tempWav);
-  bool transcribe(const QString &wavPath, QStringList &segments);
-  bool translate(QStringList &segments);
-  bool writeSrt(const QStringList &segments);
+  bool transcribe(QList<TranscriptSegment> &segments);
+  bool translateWithLlm(OllamaClient &client,
+                        QList<TranscriptSegment> &segments,
+                        bool reusedTranscript);
+  bool translateWithLibre(QList<TranscriptSegment> &segments);
+  bool writeSrt(const QList<TranscriptSegment> &segments, const QString &path,
+                const std::optional<SubtitleStyle> &style = std::nullopt);
+  bool prepareOutputFolder();
   bool embedSubtitles();
+  bool fail(const QString &error);
 
   Job m_job;
   bool cancelled() const { return m_cancelFlag && m_cancelFlag->load(); }

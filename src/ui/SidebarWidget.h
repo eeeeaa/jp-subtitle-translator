@@ -7,6 +7,9 @@
 class SidebarWidget : public QFrame {
   Q_OBJECT
 public:
+  // In sidebar order, which is also the order of the pages.
+  enum Tab { Input, Settings, Progress, Restyle, About };
+
   explicit SidebarWidget(QWidget *parent = nullptr);
 
   void setActiveTab(int index);

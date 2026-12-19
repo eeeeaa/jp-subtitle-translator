@@ -2,30 +2,20 @@
 #include <QLinearGradient>
 #include <QPainter>
 #include <QPainterPath>
+#include <QTextLayout>
 
 SubtitlePreview::SubtitlePreview(QWidget *parent) : QWidget(parent) {
   setMinimumSize(240, 135);
   setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
 }
 
-void SubtitlePreview::setFontFamily(const QString &family) {
-  m_family = family;
+void SubtitlePreview::setStyle(const SubtitleStyle &style) {
+  m_style = style;
   update();
 }
-void SubtitlePreview::setFontSize(int size) {
-  m_size = size;
-  update();
-}
-void SubtitlePreview::setTextColor(const QColor &color) {
-  m_color = color;
-  update();
-}
-void SubtitlePreview::setOutline(int px) {
-  m_outline = px;
-  update();
-}
-void SubtitlePreview::setAlignment(int a) {
-  m_align = a;
+
+void SubtitlePreview::setText(const QString &text) {
+  m_text = text;
   update();
 }
 
@@ -60,71 +50,61 @@ void SubtitlePreview::paintEvent(QPaintEvent *) {
   hills.lineTo(frame.right(), frame.bottom());
   p.fillPath(hills, QColor(20, 18, 16, 180));
 
-  // libass scales Fontsize against a 288-line canvas for SRT input.
+  // From here on one unit is one line of the 288-line canvas.
   const double scale = fh / 288.0;
-  QFont f(m_family);
-  f.setPixelSize(qMax(6, int(m_size * scale)));
-  f.setBold(true);
+  p.save();
+  p.translate(frame.topLeft());
+  p.scale(scale, scale);
+  const double width = fw / scale;
+  const double marginX = 10 * width / 384;
+  const double marginY = 10;
 
-  const QString text = "The quick brown fox jumps over the lazy dog";
-  const double margin = 10 * scale + 6;
-  QRectF area = frame.adjusted(margin, margin, -margin, -margin);
+  // libass fits the font's ascent plus descent, not its em, into the size.
+  QFont font(m_style.fontName);
+  font.setPixelSize(100);
+  font.setHintingPreference(QFont::PreferNoHinting);
+  const QFontMetricsF fm(font);
+  const double lineHeight = m_style.fontSize;
+  const double shrink = lineHeight / (fm.ascent() + fm.descent());
 
-  int hAlign = Qt::AlignHCenter;
-  const int col = (m_align - 1) % 3;
-  if (col == 0)
-    hAlign = Qt::AlignLeft;
-  else if (col == 2)
-    hAlign = Qt::AlignRight;
-  int vAlign = Qt::AlignBottom;
-  if (m_align >= 7)
-    vAlign = Qt::AlignTop;
-  else if (m_align >= 4)
-    vAlign = Qt::AlignVCenter;
-
-  QFontMetricsF fm(f);
-  // Wrap by hand and build the glyph outline line by line, so the stroke
-  // follows the wrapped text exactly.
-  QPainterPath path;
-  const QStringList words = text.split(' ');
   QStringList lines;
-  QString cur;
-  for (const QString &w : words) {
-    QString trial = cur.isEmpty() ? w : cur + ' ' + w;
-    if (fm.horizontalAdvance(trial) > area.width() && !cur.isEmpty()) {
-      lines << cur;
-      cur = w;
-    } else {
-      cur = trial;
+  const QString text =
+      m_text.isEmpty() ? "The quick brown fox jumps over the lazy dog" : m_text;
+  for (const QString &paragraph : text.split('\n')) {
+    QTextLayout layout(paragraph, font);
+    layout.beginLayout();
+    for (QTextLine line = layout.createLine(); line.isValid();
+         line = layout.createLine()) {
+      line.setLineWidth((width - 2 * marginX) / shrink);
+      lines << paragraph.mid(line.textStart(), line.textLength()).trimmed();
     }
-  }
-  if (!cur.isEmpty())
-    lines << cur;
-
-  const double blockH = lines.size() * fm.lineSpacing();
-  double top = area.bottom() - blockH;
-  if (vAlign == Qt::AlignTop)
-    top = area.top();
-  else if (vAlign == Qt::AlignVCenter)
-    top = area.center().y() - blockH / 2;
-  double y = top + fm.ascent();
-  for (const QString &line : lines) {
-    const double lw = fm.horizontalAdvance(line);
-    double x = area.left();
-    if (hAlign == Qt::AlignHCenter)
-      x = area.center().x() - lw / 2;
-    else if (hAlign == Qt::AlignRight)
-      x = area.right() - lw;
-    path.addText(x, y, f, line);
-    y += fm.lineSpacing();
+    layout.endLayout();
   }
 
-  if (m_outline > 0) {
-    QPen pen(Qt::black, m_outline * scale * 2.0, Qt::SolidLine, Qt::RoundCap,
-             Qt::RoundJoin);
-    p.strokePath(path, pen);
+  const int column = (m_style.alignment - 1) % 3; // left, centre, right
+  const int row = (m_style.alignment - 1) / 3;    // bottom, middle, top
+  const double blockHeight = lines.size() * lineHeight;
+  double y = row == 0   ? 288 - marginY - blockHeight
+             : row == 1 ? (288 - blockHeight) / 2
+                        : marginY;
+  QPainterPath path;
+  for (const QString &line : std::as_const(lines)) {
+    const double lineWidth = fm.horizontalAdvance(line) * shrink;
+    const double x = column == 0   ? marginX
+                     : column == 1 ? (width - lineWidth) / 2
+                                   : width - marginX - lineWidth;
+    QPainterPath glyphs;
+    glyphs.addText(0, fm.ascent(), font, line);
+    path.addPath(QTransform(shrink, 0, 0, shrink, x, y).map(glyphs));
+    y += lineHeight;
   }
-  p.fillPath(path, m_color);
+  path.setFillRule(Qt::WindingFill);
+
+  if (m_style.outline > 0)
+    p.strokePath(path, QPen(Qt::black, m_style.outline * 2.0, Qt::SolidLine,
+                            Qt::RoundCap, Qt::RoundJoin));
+  p.fillPath(path, QColor("#" + m_style.colorHex));
+  p.restore();
 
   p.setClipping(false);
   p.setPen(QPen(QColor("#2A2A2A"), 1));

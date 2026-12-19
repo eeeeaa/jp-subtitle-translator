@@ -11,14 +11,25 @@
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QImageReader>
 #include <QLabel>
 #include <QMenu>
 #include <QMimeData>
+#include <QRegularExpression>
 #include <QShortcut>
 #include <QStandardPaths>
 #include <QUrl>
 #include <QVBoxLayout>
 #include <algorithm>
+
+namespace {
+const QStringList kImageSuffixes{"png", "jpg", "jpeg", "webp", "bmp", "gif"};
+constexpr QSize kThumbnail(88, 56);
+
+bool isImage(const QString &path) {
+  return kImageSuffixes.contains(QFileInfo(path).suffix().toLower());
+}
+} // namespace
 
 InputPanel::InputPanel(QWidget *parent) : QWidget(parent) {
   setAcceptDrops(true);
@@ -142,6 +153,70 @@ InputPanel::InputPanel(QWidget *parent) : QWidget(parent) {
 
   vl->addWidget(m_stack, 1);
 
+  m_hintRow = new QWidget(this);
+  m_hintEdit = new QLineEdit(m_hintRow);
+  m_hintEdit->setPlaceholderText("Title, character names, genre. Helps the AI "
+                                 "translator with names.");
+  m_hintEdit->setClearButtonEnabled(true);
+  auto *hintLayout =
+      Theme::formRow(m_hintRow, "About this video", m_hintEdit, true,
+                     "Optional. Given to the AI translator for every video in "
+                     "the queue.");
+  hintLayout->setContentsMargins(0, 0, 0, 0);
+
+  auto *images = new QWidget(m_hintRow);
+  auto *imagesLayout = new QHBoxLayout(images);
+  imagesLayout->setContentsMargins(0, 0, 0, 0);
+  imagesLayout->setSpacing(8);
+  m_imageHint = new QLabel("Cover, character sheet or plot text. The AI reads "
+                           "names and story from it.",
+                           images);
+  Theme::setRole(m_imageHint, "hint");
+  imagesLayout->addWidget(m_imageHint, 1);
+  m_imageList = new QListWidget(images);
+  m_imageList->setObjectName("imageStrip");
+  m_imageList->setViewMode(QListView::IconMode);
+  m_imageList->setWrapping(false);
+  m_imageList->setMovement(QListView::Static);
+  m_imageList->setIconSize(kThumbnail);
+  m_imageList->setFixedHeight(kThumbnail.height() + 28);
+  m_imageList->setSelectionMode(QAbstractItemView::ExtendedSelection);
+  connect(m_imageList, &QListWidget::itemSelectionChanged, this,
+          &InputPanel::updateActions);
+  connect(m_imageList, &QListWidget::itemDoubleClicked, this,
+          [](const QListWidgetItem *item) {
+            QDesktopServices::openUrl(QUrl::fromLocalFile(
+                item->data(Qt::UserRole).toString()));
+          });
+  imagesLayout->addWidget(m_imageList, 1);
+  m_addImagesBtn = new QPushButton("Add Images", images);
+  m_addImagesBtn->setObjectName("secondaryBtn");
+  connect(m_addImagesBtn, &QPushButton::clicked, this, &InputPanel::addImages);
+  imagesLayout->addWidget(m_addImagesBtn);
+  m_removeImagesBtn = new QPushButton("Remove", images);
+  m_removeImagesBtn->setObjectName("secondaryBtn");
+  m_removeImagesBtn->setToolTip("Remove the selected images, or all of them "
+                                "if none is selected");
+  connect(m_removeImagesBtn, &QPushButton::clicked, this, [this] {
+    if (m_imageList->selectedItems().isEmpty())
+      m_imageList->clear();
+    else
+      qDeleteAll(m_imageList->selectedItems());
+    updateActions();
+  });
+  imagesLayout->addWidget(m_removeImagesBtn);
+
+  auto *aboutLayout = new QVBoxLayout(m_hintRow);
+  aboutLayout->setContentsMargins(0, 0, 0, 0);
+  aboutLayout->setSpacing(8);
+  aboutLayout->addLayout(hintLayout);
+  aboutLayout->addLayout(Theme::formRow(
+      m_hintRow, "Context images", images, true,
+      "Optional. Given to the AI translator for every video in the queue. You "
+      "can also drop images on this page."));
+  m_hintRow->hide();
+  vl->addWidget(m_hintRow);
+
   auto *footer = new QHBoxLayout();
   footer->setSpacing(10);
   m_summaryLabel = new QLabel(this);
@@ -188,6 +263,48 @@ void InputPanel::addFolder() {
   addFilePaths(FileScanner::scan(folder, true));
 }
 
+void InputPanel::addImages() {
+  QStringList patterns;
+  for (const QString &suffix : kImageSuffixes)
+    patterns << "*." + suffix;
+  addImagePaths(QFileDialog::getOpenFileNames(
+      this, "Add Context Images",
+      QStandardPaths::writableLocation(QStandardPaths::PicturesLocation),
+      "Images (" + patterns.join(' ') + ")"));
+}
+
+void InputPanel::addImagePaths(const QStringList &paths) {
+  for (const QString &path : paths) {
+    if (imagePaths().contains(path))
+      continue;
+    QImageReader reader(path);
+    reader.setAutoTransform(true);
+    const QSize size = reader.size();
+    if (size.isValid())
+      reader.setScaledSize(size.scaled(kThumbnail, Qt::KeepAspectRatio));
+    QPixmap thumbnail = QPixmap::fromImageReader(&reader);
+    // FFmpeg, which prepares the image for the AI, reads more formats than Qt.
+    if (!QImageReader::supportedImageFormats().contains(
+            QFileInfo(path).suffix().toLower().toLatin1()))
+      thumbnail = Theme::icon("file").pixmap(32, 32);
+    if (thumbnail.isNull()) {
+      LOG_WARN("Could not read the image " + QFileInfo(path).fileName());
+      continue;
+    }
+    auto *item = new QListWidgetItem(QIcon(thumbnail), QString(), m_imageList);
+    item->setData(Qt::UserRole, path);
+    item->setToolTip(QDir::toNativeSeparators(path));
+  }
+  updateActions();
+}
+
+QStringList InputPanel::imagePaths() const {
+  QStringList paths;
+  for (int i = 0; i < m_imageList->count(); ++i)
+    paths << m_imageList->item(i)->data(Qt::UserRole).toString();
+  return paths;
+}
+
 void InputPanel::removeSelected() {
   if (m_busy)
     return;
@@ -208,6 +325,8 @@ void InputPanel::clearAll() {
   if (m_busy || m_filePaths.isEmpty())
     return;
   m_filePaths.clear();
+  m_hintEdit->clear();
+  m_imageList->clear();
   refreshList();
   emit filesChanged(0);
 }
@@ -274,6 +393,13 @@ void InputPanel::updateActions() {
   m_addFolderBtn->setEnabled(!m_busy);
   m_removeBtn->setEnabled(!m_busy && hasSel);
   m_clearBtn->setEnabled(!m_busy && n > 0);
+  m_hintEdit->setEnabled(!m_busy);
+  const bool hasImages = m_imageList->count() > 0;
+  m_imageHint->setVisible(!hasImages);
+  m_imageList->setVisible(hasImages);
+  m_addImagesBtn->setEnabled(!m_busy);
+  m_removeImagesBtn->setVisible(hasImages);
+  m_removeImagesBtn->setEnabled(!m_busy);
   m_startBtn->setEnabled(!m_busy && n > 0);
   m_startBtn->setText(m_busy ? "Processing..." : "Start Processing");
 
@@ -325,13 +451,15 @@ void InputPanel::showContextMenu(const QPoint &pos) {
 
 int InputPanel::fileCount() const { return m_filePaths.size(); }
 
+void InputPanel::setVideoHintVisible(bool visible) {
+  m_hintRow->setVisible(visible);
+}
+
 QList<Job> InputPanel::buildJobs(const QString &outputDir,
                                  const QString &modelPath,
                                  const QString &srcLang, const QString &tgtLang,
-                                 bool translate, bool embedSubs, bool fastMode,
-                                 const QString &fontName, int fontSize,
-                                 const QString &fontColor, int outlineThickness,
-                                 int alignment) const {
+                                 Translator translator, bool embedSubs,
+                                 bool fastMode) const {
   QList<Job> jobs;
   // "S1/ep01.mp4" + "S2/ep01.mp4" or "talk.mp4" + "talk.mkv" would otherwise
   // write to the same .srt / _subbed.mp4 and overwrite each other.
@@ -343,23 +471,32 @@ QList<Job> InputPanel::buildJobs(const QString &outputDir,
     job.modelPath = modelPath;
     job.sourceLanguage = srcLang;
     job.targetLanguage = tgtLang;
-    job.enableTranslation = translate;
+    job.translator = translator;
     job.embedSubtitles = embedSubs;
     job.fastMode = fastMode;
 
-    job.fontName = fontName;
-    job.fontSize = fontSize;
-    job.fontColorHex = fontColor;
-    job.outlineThickness = outlineThickness;
-    job.alignment = alignment;
-
     QFileInfo fi(path);
-    const QString stem = outputDir + "/" + fi.completeBaseName();
-    QString base = stem;
-    for (int n = 2; usedBases.contains(base.toLower()); ++n)
-      base = QString("%1 (%2)").arg(stem).arg(n);
-    usedBases.insert(base.toLower());
-    job.outputSrtPath = base + ".srt";
+    // Windows drops dots and spaces at the end of a folder name.
+    static const QRegularExpression badEnd("[. ]+$");
+    QString stem = fi.completeBaseName().remove(badEnd);
+    if (stem.isEmpty())
+      stem = "video";
+    QString name = stem;
+    for (int n = 2; usedBases.contains(name.toLower()); ++n)
+      name = QString("%1 (%2)").arg(stem).arg(n);
+    usedBases.insert(name.toLower());
+    // Everything made from one video goes into a folder named after it.
+    const QString base = outputDir + "/" + name + "/" + name;
+    if (translator == Translator::LocalLlm) {
+      job.videoHint = m_hintEdit->text().trimmed();
+      job.contextImages = imagePaths();
+      job.transcriptSrtPath =
+          QString("%1.%2.srt").arg(base, Job::transcriptTag(srcLang, tgtLang));
+      job.contextPath = base + ".context.json";
+      job.outputSrtPath = QString("%1.%2.srt").arg(base, tgtLang);
+    } else {
+      job.outputSrtPath = base + ".srt";
+    }
     job.outputVideoPath = embedSubs ? base + "_subbed.mp4" : QString();
     jobs.append(job);
   }
@@ -386,15 +523,20 @@ void InputPanel::dragLeaveEvent(QDragLeaveEvent *e) {
 void InputPanel::addPaths(const QStringList &paths) {
   if (m_busy)
     return;
-  QStringList files;
+  QStringList files, images;
   for (const QString &p : paths) {
     QFileInfo fi(p);
     if (fi.isDir())
       files += FileScanner::scan(fi.absoluteFilePath(), true);
     else if (FileScanner::isVideoFile(p))
       files.append(fi.absoluteFilePath());
+    else if (isImage(p))
+      images.append(fi.absoluteFilePath());
   }
-  addFilePaths(files);
+  if (!images.isEmpty())
+    addImagePaths(images);
+  if (!files.isEmpty() || images.isEmpty())
+    addFilePaths(files);
 }
 
 void InputPanel::dropEvent(QDropEvent *e) {

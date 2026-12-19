@@ -1,19 +1,17 @@
 #pragma once
+#include "SubtitleStyle.h"
 #include <atomic>
-#include "../pipeline/Job.h"
 #include <QObject>
 #include <QString>
-
-enum class EmbedMode { SoftSub, HardSub };
 
 class VideoEmbedder : public QObject {
   Q_OBJECT
 public:
   explicit VideoEmbedder(const QString &ffmpegPath, QObject *parent = nullptr);
 
+  // Burns the subtitles into a copy of the video.
   bool embed(const QString &videoPath, const QString &srtPath,
-             const QString &outputPath, const Job &job,
-             EmbedMode mode = EmbedMode::HardSub);
+             const QString &outputPath, const SubtitleStyle &style);
   void cancel();
   // Optional shared flag (owned by the caller) checked alongside cancel().
   void setCancelFlag(const std::atomic<bool> *flag) { m_cancelFlag = flag; }

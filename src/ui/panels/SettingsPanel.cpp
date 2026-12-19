@@ -1,10 +1,10 @@
 #include "SettingsPanel.h"
+#include "../../core/OllamaClient.h"
 #include "../../core/TranscriptionEngine.h"
 #include "../../core/TranslationEngine.h"
 #include "../Theme.h"
 #include "../widgets/ModelDownloadDialog.h"
-#include <QColorDialog>
-#include <QCoreApplication>
+#include "../widgets/WheelGuard.h"
 #include <QDesktopServices>
 #include <QDir>
 #include <QFileDialog>
@@ -17,15 +17,15 @@
 #include <QStandardPaths>
 #include <QThread>
 #include <QUrl>
-#include <QScrollBar>
 #include <QVBoxLayout>
+#include <QtConcurrent>
 
 namespace {
-// Alignment combo index -> ASS numpad alignment.
-const int kAssAlign[] = {2, 1, 3, 8, 7, 9, 5, 4, 6};
-const char *kDefaultFont = "Arial";
-const int kDefaultFontSize = 16;
-const int kDefaultOutline = 1;
+const char *kDefaultLlmEndpoint = "http://localhost:11434";
+const char *kDefaultLlmModel = "gemma4-jp";
+// Stored in lang/translator.
+const char *kLocalLlmKey = "local";
+const char *kLibreTranslateKey = "libretranslate";
 } // namespace
 
 SettingsPanel::SettingsPanel(QWidget *parent) : QWidget(parent) {
@@ -133,67 +133,10 @@ SettingsPanel::SettingsPanel(QWidget *parent) : QWidget(parent) {
             &SettingsPanel::resetSubtitleStyle);
     actions->addWidget(resetBtn);
 
-    auto *split = new QHBoxLayout();
-    split->setSpacing(20);
-    auto *form = new QVBoxLayout();
-    form->setSpacing(12);
-
-    m_fontCombo = new QFontComboBox(card);
-    m_fontCombo->setCurrentFont(QFont(kDefaultFont));
-    connect(m_fontCombo, &QFontComboBox::currentFontChanged, this,
+    m_styleEditor = new SubtitleStyleEditor(card);
+    connect(m_styleEditor, &SubtitleStyleEditor::changed, this,
             &SettingsPanel::onAnyChange);
-    form->addLayout(Theme::formRow(card, "Font", m_fontCombo, true));
-
-    m_fontSizeSpin = new QSpinBox(card);
-    m_fontSizeSpin->setRange(8, 120);
-    m_fontSizeSpin->setValue(kDefaultFontSize);
-    m_fontSizeSpin->setFixedWidth(100);
-    connect(m_fontSizeSpin, &QSpinBox::valueChanged, this,
-            &SettingsPanel::onAnyChange);
-    form->addLayout(Theme::formRow(card, "Size", m_fontSizeSpin, false,
-                                   "Font size on a 288-line canvas, as FFmpeg "
-                                   "renders it. 16-22 suits most videos."));
-
-    m_colorBtn = new QPushButton(card);
-    m_colorBtn->setObjectName("colorSwatch");
-    m_colorBtn->setFixedWidth(100);
-    m_colorBtn->setCursor(Qt::PointingHandCursor);
-    connect(m_colorBtn, &QPushButton::clicked, this, &SettingsPanel::pickColor);
-    form->addLayout(Theme::formRow(card, "Color", m_colorBtn, false));
-
-    m_outlineSpin = new QSpinBox(card);
-    m_outlineSpin->setRange(0, 10);
-    m_outlineSpin->setValue(kDefaultOutline);
-    m_outlineSpin->setSuffix(" px");
-    m_outlineSpin->setFixedWidth(100);
-    connect(m_outlineSpin, &QSpinBox::valueChanged, this,
-            &SettingsPanel::onAnyChange);
-    form->addLayout(Theme::formRow(card, "Outline", m_outlineSpin, false,
-                                   "Thickness of the black text outline."));
-
-    m_alignCombo = new QComboBox(card);
-    m_alignCombo->addItems({"Bottom Center", "Bottom Left", "Bottom Right",
-                            "Top Center", "Top Left", "Top Right", "Center",
-                            "Center Left", "Center Right"});
-    connect(m_alignCombo, &QComboBox::currentIndexChanged, this,
-            &SettingsPanel::onAnyChange);
-    form->addLayout(Theme::formRow(card, "Position", m_alignCombo, true));
-    form->addStretch();
-
-    split->addLayout(form, 1);
-
-    auto *previewCol = new QVBoxLayout();
-    previewCol->setSpacing(6);
-    m_preview = new SubtitlePreview(card);
-    m_preview->setMinimumWidth(280);
-    previewCol->addWidget(m_preview, 1);
-    auto *pHint = new QLabel("Preview of burned-in subtitles", card);
-    Theme::setRole(pHint, "hint");
-    pHint->setAlignment(Qt::AlignCenter);
-    previewCol->addWidget(pHint);
-    split->addLayout(previewCol, 1);
-
-    cl->addLayout(split);
+    cl->addWidget(m_styleEditor);
     vl->addWidget(card);
   }
 
@@ -231,6 +174,7 @@ SettingsPanel::SettingsPanel(QWidget *parent) : QWidget(parent) {
 
     m_outputStatus = new QLabel(card);
     m_outputStatus->setTextFormat(Qt::PlainText);
+    m_outputStatus->setWordWrap(true);
     m_outputStatus->setContentsMargins(152, 0, 0, 0);
     cl->addWidget(m_outputStatus);
 
@@ -242,6 +186,22 @@ SettingsPanel::SettingsPanel(QWidget *parent) : QWidget(parent) {
         card, "Burn Into Video", m_embedToggle, false,
         "Also export a copy of each video with the subtitles burned in "
         "([name]_subbed.mp4). The .srt file is always written."));
+
+    m_styleSrtToggle = new ToggleSwitch(card);
+    m_styleSrtToggle->setChecked(true);
+    connect(m_styleSrtToggle, &ToggleSwitch::toggled, this,
+            &SettingsPanel::onAnyChange);
+    cl->addLayout(
+        Theme::formRow(card, "Style SRT Files", m_styleSrtToggle, false));
+    auto *styleHint = new QLabel(
+        "Puts the font, size, color and position set above into the finished "
+        ".srt, so players such as MPC-HC show them. Turn it off for a plain "
+        ".srt if your player prints the tags as text.",
+        card);
+    Theme::setRole(styleHint, "hint");
+    styleHint->setWordWrap(true);
+    styleHint->setContentsMargins(152, 0, 0, 0);
+    cl->addWidget(styleHint);
 
     m_parallelSpin = new QSpinBox(card);
     m_parallelSpin->setRange(1, qMax(1, QThread::idealThreadCount()));
@@ -272,12 +232,31 @@ SettingsPanel::SettingsPanel(QWidget *parent) : QWidget(parent) {
                                  "works well with multilingual models."));
 
     m_translateToggle = new ToggleSwitch(card);
-    connect(m_translateToggle, &ToggleSwitch::toggled, this, [this](bool on) {
-      for (QWidget *w : m_translationFields)
-        w->setEnabled(on);
+    connect(m_translateToggle, &ToggleSwitch::toggled, this, [this] {
+      updateTranslationRows();
       onAnyChange();
     });
     cl->addLayout(Theme::formRow(card, "Translate", m_translateToggle, false));
+
+    // Rows live in their own widget so a translator's fields can be hidden.
+    const auto addRow = [&](const QString &label, QWidget *control, bool expand,
+                            const QString &tooltip = QString()) {
+      auto *row = new QWidget(card);
+      auto *layout = Theme::formRow(row, label, control, expand, tooltip);
+      layout->setContentsMargins(0, 0, 0, 0);
+      row->setLayout(layout);
+      cl->addWidget(row);
+      m_translationRows << row;
+      return row;
+    };
+    const auto addHint = [&](const QString &text) {
+      auto *hint = new QLabel(text, card);
+      Theme::setRole(hint, "hint");
+      hint->setWordWrap(true);
+      hint->setContentsMargins(152, 0, 0, 0);
+      cl->addWidget(hint);
+      return hint;
+    };
 
     m_tgtLangCombo = new QComboBox(card);
     for (const QString &lang : TranslationEngine::supportedLanguages())
@@ -286,28 +265,73 @@ SettingsPanel::SettingsPanel(QWidget *parent) : QWidget(parent) {
     m_tgtLangCombo->setCurrentText("English");
     connect(m_tgtLangCombo, &QComboBox::currentIndexChanged, this,
             &SettingsPanel::onAnyChange);
-    cl->addLayout(Theme::formRow(card, "Translate To", m_tgtLangCombo, true));
+
+    m_translatorCombo = new QComboBox(card);
+    m_translatorCombo->addItem("Local AI (Ollama)",
+                               QVariant::fromValue(Translator::LocalLlm));
+    m_translatorCombo->addItem("LibreTranslate",
+                               QVariant::fromValue(Translator::LibreTranslate));
+    connect(m_translatorCombo, &QComboBox::currentIndexChanged, this, [this] {
+      updateTranslationRows();
+      onAnyChange();
+    });
+    addRow("Translator", m_translatorCombo, true,
+           "Local AI reads the whole video for context and writes natural "
+           "dialogue. LibreTranslate translates each line on its own.");
+    addRow("Translate To", m_tgtLangCombo, true);
+
+    m_llmEndpointEdit = new QLineEdit(card);
+    m_llmEndpointEdit->setPlaceholderText(kDefaultLlmEndpoint);
+    m_llmEndpointEdit->setText(kDefaultLlmEndpoint);
+    connect(m_llmEndpointEdit, &QLineEdit::textChanged, this,
+            &SettingsPanel::onAnyChange);
+    m_llmRows << addRow("AI Server", m_llmEndpointEdit, true,
+                        "Address of the Ollama server.");
+
+    m_llmModelCombo = new QComboBox(card);
+    m_llmModelCombo->setEditable(true);
+    m_llmModelCombo->setInsertPolicy(QComboBox::NoInsert);
+    m_llmModelCombo->setCurrentText(kDefaultLlmModel);
+    connect(m_llmModelCombo, &QComboBox::currentTextChanged, this,
+            &SettingsPanel::onAnyChange);
+    m_llmRefreshBtn = new QPushButton("Refresh", card);
+    m_llmRefreshBtn->setObjectName("secondaryBtn");
+    m_llmRefreshBtn->setToolTip("List the models installed on the AI server");
+    connect(m_llmRefreshBtn, &QPushButton::clicked, this,
+            &SettingsPanel::refreshLlmModels);
+    connect(&m_llmLookup, &QFutureWatcherBase::finished, this,
+            &SettingsPanel::showLlmModels);
+    auto *llmWrap = new QWidget(card);
+    auto *llmHl = new QHBoxLayout(llmWrap);
+    llmHl->setContentsMargins(0, 0, 0, 0);
+    llmHl->setSpacing(8);
+    llmHl->addWidget(m_llmModelCombo, 1);
+    llmHl->addWidget(m_llmRefreshBtn);
+    m_llmRows << addRow("AI Model", llmWrap, true,
+                        "The Ollama model that translates. One that can read "
+                        "images also uses pictures from the video.");
+    m_llmStatus = addHint("Translation needs Ollama with a model installed. "
+                          "Everything stays on your network.");
+    m_llmRows << m_llmStatus;
+
+    m_reuseToggle = new ToggleSwitch(card);
+    connect(m_reuseToggle, &ToggleSwitch::toggled, this,
+            &SettingsPanel::onAnyChange);
+    m_llmRows << addRow("Reuse Existing Files", m_reuseToggle, false);
+    m_llmRows << addHint(
+        "Continue from the transcript and the .context.json already in the "
+        "output folder instead of transcribing again. Correct a name in the "
+        ".context.json and rerun to fix it everywhere.");
 
     m_endpointEdit = new QLineEdit(card);
     m_endpointEdit->setPlaceholderText("http://localhost:5000");
     m_endpointEdit->setText("http://localhost:5000");
     connect(m_endpointEdit, &QLineEdit::textChanged, this,
             &SettingsPanel::onAnyChange);
-    cl->addLayout(Theme::formRow(card, "Server URL", m_endpointEdit, true,
-                                 "LibreTranslate server used for "
-                                 "translation."));
-
-    auto *hint = new QLabel("Translation needs a running LibreTranslate server "
-                            "(self-hosted, works offline).",
-                            card);
-    Theme::setRole(hint, "hint");
-    hint->setWordWrap(true);
-    hint->setContentsMargins(152, 0, 0, 0);
-    cl->addWidget(hint);
-
-    m_translationFields = {m_tgtLangCombo, m_endpointEdit};
-    for (QWidget *w : m_translationFields)
-      w->setEnabled(false);
+    m_libreRows << addRow("Server URL", m_endpointEdit, true,
+                          "LibreTranslate server used for translation.");
+    m_libreRows << addHint("Translation needs a running LibreTranslate server "
+                           "(self-hosted, works offline).");
 
     vl->addWidget(card);
   }
@@ -319,32 +343,14 @@ SettingsPanel::SettingsPanel(QWidget *parent) : QWidget(parent) {
   outerVl->setContentsMargins(0, 0, 0, 0);
   outerVl->addWidget(scroll);
 
-  // Scrolling the page must not silently change whatever combo or spin box
-  // happens to pass under the cursor; those only take the wheel once focused.
-  m_scrollBar = scroll->verticalScrollBar();
-  const auto inputs = root->findChildren<QWidget *>();
-  for (QWidget *w : inputs) {
-    if (qobject_cast<QComboBox *>(w) || qobject_cast<QAbstractSpinBox *>(w)) {
-      w->setFocusPolicy(Qt::StrongFocus);
-      w->installEventFilter(this);
-    }
-  }
-
+  new WheelGuard(scroll);
   loadSettings();
 }
 
-bool SettingsPanel::eventFilter(QObject *obj, QEvent *e) {
-  if (e->type() == QEvent::Wheel) {
-    auto *w = qobject_cast<QWidget *>(obj);
-    if (w && !w->hasFocus()) {
-      QCoreApplication::sendEvent(m_scrollBar, e);
-      return true;
-    }
-  }
-  return QWidget::eventFilter(obj, e);
+SettingsPanel::~SettingsPanel() {
+  m_llmLookupCancel->store(true);
+  saveSettings();
 }
-
-SettingsPanel::~SettingsPanel() { saveSettings(); }
 
 void SettingsPanel::loadSettings() {
   m_loading = true;
@@ -356,30 +362,46 @@ void SettingsPanel::loadSettings() {
   m_fastModeToggle->setChecked(s.value("model/fast", false).toBool());
   m_gpuToggle->setChecked(s.value("model/gpu", true).toBool());
 
-  m_fontCombo->setCurrentFont(QFont(s.value("style/font", kDefaultFont).toString()));
-  m_fontSizeSpin->setValue(s.value("style/size", kDefaultFontSize).toInt());
-  applyColor(QColor("#" + s.value("style/color", "FFFFFF").toString()));
-  m_outlineSpin->setValue(s.value("style/outline", kDefaultOutline).toInt());
-  m_alignCombo->setCurrentIndex(s.value("style/align", 0).toInt());
+  SubtitleStyle style;
+  style.fontName = s.value("style/font", style.fontName).toString();
+  style.fontSize = s.value("style/size", style.fontSize).toInt();
+  style.colorHex = s.value("style/color", style.colorHex).toString();
+  style.outline = s.value("style/outline", style.outline).toInt();
+  style.alignment =
+      SubtitleStyleEditor::alignmentAt(s.value("style/align", 0).toInt());
+  m_styleEditor->setStyle(style);
 
   m_outputDirEdit->setText(QDir::toNativeSeparators(
       s.value("export/dir", QStandardPaths::writableLocation(
                                 QStandardPaths::DesktopLocation))
           .toString()));
   m_embedToggle->setChecked(s.value("export/embed", true).toBool());
+  m_styleSrtToggle->setChecked(s.value("export/style_srt", true).toBool());
   m_parallelSpin->setValue(s.value("export/parallel", 1).toInt());
 
   m_srcLangCombo->setCurrentText(
       s.value("lang/source", "Auto Detect").toString());
   m_tgtLangCombo->setCurrentText(s.value("lang/target", "English").toString());
-  m_translateToggle->setChecked(s.value("lang/translate", false).toBool());
+  const bool translate = s.value("lang/translate", false).toBool();
+  m_translateToggle->setChecked(translate);
+  // Before 2.3 LibreTranslate was the only translator, so an upgrade with
+  // translation on stays with it.
+  const bool libre = s.value("lang/translator",
+                             translate ? kLibreTranslateKey : kLocalLlmKey)
+                         .toString() == kLibreTranslateKey;
+  m_translatorCombo->setCurrentIndex(libre ? 1 : 0);
+  m_llmEndpointEdit->setText(
+      s.value("lang/llm_endpoint", kDefaultLlmEndpoint).toString());
+  m_llmModelCombo->setCurrentText(
+      s.value("lang/llm_model", kDefaultLlmModel).toString());
+  m_reuseToggle->setChecked(s.value("lang/reuse", false).toBool());
   m_endpointEdit->setText(
       s.value("lang/endpoint", "http://localhost:5000").toString());
   m_loading = false;
 
+  updateTranslationRows();
   updateModelStatus();
   updateOutputStatus();
-  updatePreview();
 }
 
 void SettingsPanel::saveSettings() const {
@@ -387,46 +409,38 @@ void SettingsPanel::saveSettings() const {
   s.setValue("model/path", selectedModelPath());
   s.setValue("model/fast", fastModeEnabled());
   s.setValue("model/gpu", gpuEnabled());
-  s.setValue("style/font", subtitleFontName());
-  s.setValue("style/size", subtitleFontSize());
-  s.setValue("style/color", m_currentColorHex);
-  s.setValue("style/outline", subtitleOutlineThickness());
-  s.setValue("style/align", m_alignCombo->currentIndex());
+  const SubtitleStyle style = subtitleStyle();
+  s.setValue("style/font", style.fontName);
+  s.setValue("style/size", style.fontSize);
+  s.setValue("style/color", style.colorHex);
+  s.setValue("style/outline", style.outline);
+  s.setValue("style/align",
+             SubtitleStyleEditor::alignmentIndex(style.alignment));
   s.setValue("export/dir", outputDirectory());
   s.setValue("export/embed", embedSubtitlesEnabled());
+  s.setValue("export/style_srt", styleSrtEnabled());
   s.setValue("export/parallel", parallelJobCount());
   s.setValue("lang/source", m_srcLangCombo->currentText());
   s.setValue("lang/target", m_tgtLangCombo->currentText());
-  s.setValue("lang/translate", translationEnabled());
+  s.setValue("lang/translate", m_translateToggle->isChecked());
+  s.setValue("lang/translator", chosenTranslator() == Translator::LocalLlm
+                                    ? kLocalLlmKey
+                                    : kLibreTranslateKey);
+  s.setValue("lang/llm_endpoint", llmEndpoint());
+  s.setValue("lang/llm_model", llmModel());
+  s.setValue("lang/reuse", reuseExistingFiles());
   s.setValue("lang/endpoint", translationEndpoint());
 }
 
 void SettingsPanel::onAnyChange() {
   if (m_loading)
     return;
-  updatePreview();
+  updateOutputStatus();
   saveSettings();
   emit settingsChanged();
 }
 
-void SettingsPanel::resetSubtitleStyle() {
-  m_loading = true;
-  m_fontCombo->setCurrentFont(QFont(kDefaultFont));
-  m_fontSizeSpin->setValue(kDefaultFontSize);
-  applyColor(Qt::white);
-  m_outlineSpin->setValue(kDefaultOutline);
-  m_alignCombo->setCurrentIndex(0);
-  m_loading = false;
-  onAnyChange();
-}
-
-void SettingsPanel::updatePreview() {
-  m_preview->setFontFamily(subtitleFontName());
-  m_preview->setFontSize(subtitleFontSize());
-  m_preview->setTextColor(QColor("#" + m_currentColorHex));
-  m_preview->setOutline(subtitleOutlineThickness());
-  m_preview->setAlignment(subtitleAlignment());
-}
+void SettingsPanel::resetSubtitleStyle() { m_styleEditor->setStyle({}); }
 
 void SettingsPanel::updateModelStatus() {
   const QString path = selectedModelPath();
@@ -465,7 +479,16 @@ void SettingsPanel::updateOutputStatus() {
   } else if (!fi.exists()) {
     m_outputStatus->setText("Folder will be created when processing starts.");
   } else {
-    m_outputStatus->setText("Subtitles are saved here as [video name].srt");
+    m_outputStatus->setText(
+        translator() == Translator::LocalLlm
+            ? QString("Each video gets its own folder here. The subtitles are "
+                      "[video name]/[video name].%1.srt, with the transcript "
+                      "as [video name].%2.srt and the AI's notes as "
+                      "[video name].context.json beside them.")
+                  .arg(targetLanguage(),
+                       Job::transcriptTag(sourceLanguage(), targetLanguage()))
+            : QString("Each video gets its own folder here. The subtitles are "
+                      "[video name]/[video name].srt."));
   }
   Theme::setRole(m_outputStatus, bad ? "error" : "hint");
   m_outputDirEdit->setProperty("invalid", bad);
@@ -509,6 +532,57 @@ void SettingsPanel::refreshModels() {
   onAnyChange();
 }
 
+void SettingsPanel::updateTranslationRows() {
+  const bool local = chosenTranslator() == Translator::LocalLlm;
+  for (QWidget *row : std::as_const(m_translationRows))
+    row->setEnabled(m_translateToggle->isChecked());
+  for (QWidget *row : std::as_const(m_llmRows))
+    row->setVisible(local);
+  for (QWidget *row : std::as_const(m_libreRows))
+    row->setVisible(!local);
+}
+
+void SettingsPanel::refreshLlmModels() {
+  m_llmRefreshBtn->setEnabled(false);
+  m_llmStatus->setText("Contacting the AI server...");
+  Theme::setRole(m_llmStatus, "hint");
+  m_llmLookup.setFuture(QtConcurrent::run(
+      [endpoint = llmEndpoint(), cancel = m_llmLookupCancel]() -> LlmModels {
+        OllamaClient client(endpoint);
+        client.setCancelFlag(cancel.get());
+        if (client.ensureReachable())
+          if (const auto names = client.installedModels())
+            return {*names, {}};
+        return {{}, client.error().message};
+      }));
+}
+
+void SettingsPanel::showLlmModels() {
+  m_llmRefreshBtn->setEnabled(true);
+  const LlmModels result = m_llmLookup.result();
+  if (!result.error.isEmpty() || result.names.isEmpty()) {
+    m_llmStatus->setText(result.error.isEmpty()
+                             ? QString("The AI server has no models installed.")
+                             : result.error);
+    Theme::setRole(m_llmStatus, "error");
+    return;
+  }
+  const QString current = llmModel();
+  {
+    const QSignalBlocker block(m_llmModelCombo);
+    m_llmModelCombo->clear();
+    m_llmModelCombo->addItems(result.names);
+    m_llmModelCombo->setCurrentText(current);
+  }
+  const bool found = OllamaClient::containsModel(result.names, current);
+  m_llmStatus->setText(
+      QString("%1 model%2 installed%3")
+          .arg(result.names.size())
+          .arg(result.names.size() == 1 ? "" : "s")
+          .arg(found ? QString() : ", but not \"" + current + "\""));
+  Theme::setRole(m_llmStatus, found ? "hint" : "error");
+}
+
 void SettingsPanel::openModelManager() {
   ModelDownloadDialog dlg(TranscriptionEngine::userModelsDir(), this);
   dlg.exec();
@@ -531,33 +605,14 @@ void SettingsPanel::setModelPath(const QString &path) {
   updateModelStatus();
 }
 
-void SettingsPanel::applyColor(const QColor &color) {
-  if (!color.isValid())
-    return;
-  m_currentColorHex = color.name().remove('#').toUpper();
-  const QString textCol = color.lightness() < 128 ? "#FFFFFF" : "#0E0E0E";
-  m_colorBtn->setText("#" + m_currentColorHex);
-  m_colorBtn->setStyleSheet(
-      QString("QPushButton#colorSwatch { background-color:%1; color:%2; }")
-          .arg(color.name(), textCol));
-}
-
-void SettingsPanel::pickColor() {
-  QColor color = QColorDialog::getColor(QColor("#" + m_currentColorHex), this,
-                                        "Select Subtitle Color");
-  if (color.isValid()) {
-    applyColor(color);
-    onAnyChange();
-  }
-}
-
 QString SettingsPanel::summary() const {
   const QString model = selectedModelPath();
   return QString("%1  |  %2%3")
       .arg(model.isEmpty() ? QString("No model") : QFileInfo(model).fileName())
       .arg(m_srcLangCombo->currentText())
-      .arg(translationEnabled() ? " -> " + m_tgtLangCombo->currentText()
-                                : QString());
+      .arg(translator() == Translator::None
+               ? QString()
+               : " -> " + m_tgtLangCombo->currentText());
 }
 
 QString SettingsPanel::selectedModelPath() const {
@@ -575,8 +630,34 @@ QString SettingsPanel::targetLanguage() const {
   return TranslationEngine::languageCode(m_tgtLangCombo->currentText());
 }
 
-bool SettingsPanel::translationEnabled() const {
-  return m_translateToggle->isChecked();
+QString SettingsPanel::sourceLanguageName() const {
+  return m_srcLangCombo->currentText() == "Auto Detect"
+             ? QString()
+             : m_srcLangCombo->currentText();
+}
+
+QString SettingsPanel::targetLanguageName() const {
+  return m_tgtLangCombo->currentText();
+}
+
+Translator SettingsPanel::chosenTranslator() const {
+  return m_translatorCombo->currentData().value<Translator>();
+}
+
+Translator SettingsPanel::translator() const {
+  return m_translateToggle->isChecked() ? chosenTranslator() : Translator::None;
+}
+
+QString SettingsPanel::llmEndpoint() const {
+  return m_llmEndpointEdit->text().trimmed();
+}
+
+QString SettingsPanel::llmModel() const {
+  return m_llmModelCombo->currentText().trimmed();
+}
+
+bool SettingsPanel::reuseExistingFiles() const {
+  return m_reuseToggle->isChecked();
 }
 
 bool SettingsPanel::embedSubtitlesEnabled() const {
@@ -597,19 +678,10 @@ QString SettingsPanel::translationEndpoint() const {
   return m_endpointEdit->text().trimmed();
 }
 
-QString SettingsPanel::subtitleFontName() const {
-  return m_fontCombo->currentFont().family();
+SubtitleStyle SettingsPanel::subtitleStyle() const {
+  return m_styleEditor->style();
 }
 
-int SettingsPanel::subtitleFontSize() const { return m_fontSizeSpin->value(); }
-
-QString SettingsPanel::subtitleFontColor() const { return m_currentColorHex; }
-
-int SettingsPanel::subtitleOutlineThickness() const {
-  return m_outlineSpin->value();
-}
-
-int SettingsPanel::subtitleAlignment() const {
-  const int i = m_alignCombo->currentIndex();
-  return (i >= 0 && i < 9) ? kAssAlign[i] : 2;
+bool SettingsPanel::styleSrtEnabled() const {
+  return m_styleSrtToggle->isChecked();
 }

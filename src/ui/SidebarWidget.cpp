@@ -50,8 +50,9 @@ SidebarWidget::SidebarWidget(QWidget *parent) : QFrame(parent) {
       {"Input", "input", "Add videos to the queue (Ctrl+1)"},
       {"Settings", "settings", "Model, subtitle style and export (Ctrl+2)"},
       {"Progress", "progress", "Live processing status (Ctrl+3)"},
+      {"Restyle", "file", "Change the look of finished subtitles (Ctrl+4)"},
   };
-  for (int i = 0; i < 3; ++i) {
+  for (int i = Input; i <= Restyle; ++i) {
     QLabel *badge = nullptr;
     auto *btn = makeNavButton(tabs[i].label, tabs[i].icon, &badge);
     btn->setToolTip(tabs[i].tip);
@@ -72,12 +73,11 @@ SidebarWidget::SidebarWidget(QWidget *parent) : QFrame(parent) {
     vl->addWidget(btn);
   }
   {
-    const int index = m_tabs.size();
     auto *btn = makeNavButton("About", "info", nullptr);
     btn->setToolTip("Inbora Studio, Discord and GitHub");
-    connect(btn, &QPushButton::clicked, this, [this, index] {
-      setActiveTab(index);
-      emit tabSelected(index);
+    connect(btn, &QPushButton::clicked, this, [this] {
+      setActiveTab(About);
+      emit tabSelected(About);
     });
     vl->addWidget(btn);
     m_tabs.append({btn, nullptr, "info"});
@@ -91,7 +91,7 @@ SidebarWidget::SidebarWidget(QWidget *parent) : QFrame(parent) {
   ver->setContentsMargins(16, 0, 16, 0);
   vl->addWidget(ver);
 
-  setActiveTab(0);
+  setActiveTab(Input);
 }
 
 QPushButton *SidebarWidget::makeNavButton(const QString &label,

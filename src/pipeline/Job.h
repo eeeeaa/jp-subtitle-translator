@@ -1,4 +1,5 @@
 #pragma once
+#include "../core/SubtitleStyle.h"
 #include <QAtomicInt>
 #include <QString>
 #include <QStringList>
@@ -15,6 +16,8 @@ enum class JobStatus {
   Cancelled
 };
 
+enum class Translator { None, LocalLlm, LibreTranslate };
+
 struct Job {
   int id = 0;
   QString inputPath;
@@ -25,17 +28,25 @@ struct Job {
   QString sourceLanguage;
   QString targetLanguage;
   QString translationEndpoint;
-  bool enableTranslation = false;
+  Translator translator = Translator::None;
+
+  // Local AI translator only
+  QString llmEndpoint;
+  QString llmModel;
+  QString videoHint; // what the user says about the videos
+  QStringList contextImages;
+  QString sourceLanguageName;
+  QString targetLanguageName;
+  QString transcriptSrtPath;
+  QString contextPath;
+  bool reuseExisting = false;
+
   bool embedSubtitles = false;
   bool fastMode = false;
   bool useGpu = true;
 
-  // Subtitle styling options
-  QString fontName = "Arial";
-  int fontSize = 24;
-  QString fontColorHex = "FFFFFF";
-  int outlineThickness = 2;
-  int alignment = 2; // 2=BottomCenter
+  SubtitleStyle style;
+  bool styleSrt = true; // also put the style into the finished .srt
 
   JobStatus status = JobStatus::Queued;
   int progressPercent = 0;
@@ -45,4 +56,13 @@ struct Job {
 
   static QAtomicInt s_idCounter;
   Job() : id(s_idCounter.fetchAndAddOrdered(1)) {}
+
+  // The part between the video name and ".srt" of the transcript kept beside
+  // an AI translation. Never the same as the translation's own tag.
+  static QString transcriptTag(const QString &sourceLanguage,
+                               const QString &targetLanguage) {
+    return sourceLanguage == "auto" || sourceLanguage == targetLanguage
+               ? QString("src")
+               : sourceLanguage;
+  }
 };

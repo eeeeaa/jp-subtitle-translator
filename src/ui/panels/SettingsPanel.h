@@ -1,13 +1,16 @@
 #pragma once
-#include "../widgets/SubtitlePreview.h"
+#include "../../pipeline/Job.h"
+#include "../widgets/SubtitleStyleEditor.h"
 #include "../widgets/ToggleSwitch.h"
 #include <QComboBox>
-#include <QFontComboBox>
+#include <QFutureWatcher>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
 #include <QSpinBox>
 #include <QWidget>
+#include <atomic>
+#include <memory>
 
 class SettingsPanel : public QWidget {
   Q_OBJECT
@@ -19,21 +22,25 @@ public:
   QString outputDirectory() const;
   QString sourceLanguage() const;
   QString targetLanguage() const;
-  bool translationEnabled() const;
+  // Display names for prompts; the source is empty when it is auto-detected.
+  QString sourceLanguageName() const;
+  QString targetLanguageName() const;
+  // None while the Translate switch is off.
+  Translator translator() const;
   bool embedSubtitlesEnabled() const;
   bool fastModeEnabled() const;
   bool gpuEnabled() const;
   void setGpuEnabled(bool on);
   int parallelJobCount() const;
-  QString translationEndpoint() const;
+  QString translationEndpoint() const; // LibreTranslate
+  QString llmEndpoint() const;
+  QString llmModel() const;
+  bool reuseExistingFiles() const;
   void setModelPath(const QString &path);
 
-  // Subtitle customizer
-  QString subtitleFontName() const;
-  int subtitleFontSize() const;
-  QString subtitleFontColor() const;
-  int subtitleOutlineThickness() const;
-  int subtitleAlignment() const;
+  SubtitleStyle subtitleStyle() const;
+  // Also put the style into the finished .srt.
+  bool styleSrtEnabled() const;
 
   // Short "model - language - output" line for the status bar / input page.
   QString summary() const;
@@ -50,7 +57,8 @@ private slots:
   void browseOutputDir();
   void browseModels();
   void refreshModels();
-  void pickColor();
+  void refreshLlmModels();
+  void showLlmModels();
   void onAnyChange();
 
 private:
@@ -62,32 +70,37 @@ private:
   QComboBox *m_tgtLangCombo;
   ToggleSwitch *m_translateToggle;
   ToggleSwitch *m_embedToggle;
+  ToggleSwitch *m_styleSrtToggle;
   ToggleSwitch *m_fastModeToggle;
   ToggleSwitch *m_gpuToggle;
   QSpinBox *m_parallelSpin;
   QLineEdit *m_endpointEdit;
-  QList<QWidget *> m_translationFields;
+  QComboBox *m_translatorCombo;
+  QLineEdit *m_llmEndpointEdit;
+  QComboBox *m_llmModelCombo;
+  QPushButton *m_llmRefreshBtn;
+  QLabel *m_llmStatus;
+  ToggleSwitch *m_reuseToggle;
+  QList<QWidget *> m_translationRows; // everything the Translate switch gates
+  QList<QWidget *> m_llmRows;
+  QList<QWidget *> m_libreRows;
 
-  // Subtitle styling widgets
-  QFontComboBox *m_fontCombo;
-  QSpinBox *m_fontSizeSpin;
-  QSpinBox *m_outlineSpin;
-  QComboBox *m_alignCombo;
-  QPushButton *m_colorBtn;
-  SubtitlePreview *m_preview;
-  QString m_currentColorHex = "FFFFFF";
+  struct LlmModels {
+    QStringList names;
+    QString error;
+  };
+  QFutureWatcher<LlmModels> m_llmLookup;
+  // Shared with the lookup thread, which can outlive this panel.
+  std::shared_ptr<std::atomic<bool>> m_llmLookupCancel =
+      std::make_shared<std::atomic<bool>>(false);
+
+  SubtitleStyleEditor *m_styleEditor;
 
   bool m_loading = false;
-  QWidget *m_scrollBar = nullptr;
-
-protected:
-  bool eventFilter(QObject *obj, QEvent *e) override;
-
-private:
 
   void loadSettings();
-  void applyColor(const QColor &color);
   void updateModelStatus();
   void updateOutputStatus();
-  void updatePreview();
+  void updateTranslationRows();
+  Translator chosenTranslator() const;
 };

@@ -4,6 +4,8 @@
 #include <QDropEvent>
 #include <QFrame>
 #include <QLabel>
+#include <QLineEdit>
+#include <QListWidget>
 #include <QPushButton>
 #include <QStackedWidget>
 #include <QTableWidget>
@@ -16,11 +18,13 @@ public:
 
   QList<Job> buildJobs(const QString &outputDir, const QString &modelPath,
                        const QString &srcLang, const QString &tgtLang,
-                       bool translate, bool embedSubs, bool fastMode,
-                       const QString &fontName, int fontSize,
-                       const QString &fontColor, int outlineThickness,
-                       int alignment) const;
+                       Translator translator, bool embedSubs,
+                       bool fastMode) const;
   int fileCount() const;
+
+  // "About this video" and the context images only help the local AI
+  // translator.
+  void setVideoHintVisible(bool visible);
 
   // Adds files and folders (scanned recursively), e.g. from the command line
   // or a drop.
@@ -32,6 +36,7 @@ public:
 public slots:
   void addFile();
   void addFolder();
+  void addImages();
 
 signals:
   void filesChanged(int count);
@@ -59,10 +64,18 @@ private:
   QPushButton *m_removeBtn;
   QPushButton *m_clearBtn;
   QPushButton *m_startBtn;
+  QWidget *m_hintRow;
+  QLineEdit *m_hintEdit;
+  QListWidget *m_imageList;
+  QLabel *m_imageHint;
+  QPushButton *m_addImagesBtn;
+  QPushButton *m_removeImagesBtn;
   bool m_busy = false;
 
   QStringList m_filePaths;
   void addFilePaths(const QStringList &paths);
+  void addImagePaths(const QStringList &paths);
+  QStringList imagePaths() const;
   void refreshList();
   void setDragActive(bool active);
 };

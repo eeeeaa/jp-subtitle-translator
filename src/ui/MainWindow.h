@@ -7,6 +7,7 @@
 #include "panels/AboutPanel.h"
 #include "panels/InputPanel.h"
 #include "panels/ProgressPanel.h"
+#include "panels/RestylePanel.h"
 #include "panels/SettingsPanel.h"
 #include "widgets/LogPanel.h"
 #include "widgets/SystemStatsWidget.h"
@@ -35,6 +36,7 @@ protected:
 
 private slots:
   void onTabSelected(int index);
+  void onSettingsChanged();
   void onStartProcessing();
   void onPauseProcessing(bool paused);
   void onCancelProcessing();
@@ -62,6 +64,7 @@ private:
   InputPanel *m_inputPanel;
   SettingsPanel *m_settingsPanel;
   ProgressPanel *m_progressPanel;
+  RestylePanel *m_restylePanel;
   AboutPanel *m_aboutPanel;
   SystemStatsWidget *m_statsWidget;
   LogPanel *m_logPanel;

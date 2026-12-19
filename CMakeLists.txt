@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(SubtitleGeneratorAI VERSION 2.2.2 LANGUAGES CXX C)
+project(SubtitleGeneratorAI VERSION 2.4.0 LANGUAGES CXX C)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -18,6 +18,8 @@ set_property(CACHE GPU_BACKEND PROPERTY STRINGS none vulkan cuda hip)
 option(WITH_CUDA "Deprecated: use -DGPU_BACKEND=cuda" OFF)
 
 option(USE_BUNDLED_WHISPER "Use bundled whisper.cpp sources" ON)
+option(BUILD_TOOLS "Build translate_srt, the AI translator as a console program" OFF)
+option(BUILD_APP_TESTS "Build the app's unit tests" OFF)
 
 string(TOLOWER "${GPU_BACKEND}" _gpu_backend)
 
@@ -69,8 +71,12 @@ set(SOURCES
     src/core/FfmpegLocator.cpp
     src/core/TranscriptionEngine.cpp
     src/core/TranslationEngine.cpp
+    src/core/OllamaClient.cpp
+    src/core/ContextualTranslator.cpp
     src/core/SubtitleWriter.cpp
+    src/core/PhantomLines.cpp
     src/core/VideoEmbedder.cpp
+    src/core/SubtitleRestyler.cpp
     src/pipeline/JobQueue.cpp
     src/pipeline/BatchProcessor.cpp
     src/pipeline/ProcessingWorker.cpp
@@ -86,6 +92,7 @@ set(SOURCES
     src/ui/panels/InputPanel.cpp
     src/ui/panels/SettingsPanel.cpp
     src/ui/panels/ProgressPanel.cpp
+    src/ui/panels/RestylePanel.cpp
     src/ui/widgets/CircularProgressWidget.cpp
     src/ui/widgets/SystemStatsWidget.cpp
     src/ui/widgets/LogPanel.cpp
@@ -93,6 +100,7 @@ set(SOURCES
     src/ui/widgets/ToggleSwitch.cpp
     src/ui/widgets/ModelDownloadDialog.cpp
     src/ui/widgets/SubtitlePreview.cpp
+    src/ui/widgets/SubtitleStyleEditor.cpp
 )
 
 set(HEADERS
@@ -100,8 +108,13 @@ set(HEADERS
     src/core/FfmpegLocator.h
     src/core/TranscriptionEngine.h
     src/core/TranslationEngine.h
+    src/core/OllamaClient.h
+    src/core/ContextualTranslator.h
     src/core/SubtitleWriter.h
+    src/core/SubtitleStyle.h
+    src/core/PhantomLines.h
     src/core/VideoEmbedder.h
+    src/core/SubtitleRestyler.h
     src/pipeline/Job.h
     src/pipeline/JobQueue.h
     src/pipeline/BatchProcessor.h
@@ -118,6 +131,7 @@ set(HEADERS
     src/ui/panels/InputPanel.h
     src/ui/panels/SettingsPanel.h
     src/ui/panels/ProgressPanel.h
+    src/ui/panels/RestylePanel.h
     src/ui/widgets/CircularProgressWidget.h
     src/ui/widgets/SystemStatsWidget.h
     src/ui/widgets/LogPanel.h
@@ -125,6 +139,8 @@ set(HEADERS
     src/ui/widgets/ToggleSwitch.h
     src/ui/widgets/ModelDownloadDialog.h
     src/ui/widgets/SubtitlePreview.h
+    src/ui/widgets/SubtitleStyleEditor.h
+    src/ui/widgets/WheelGuard.h
 )
 
 # third_party/whisper.cpp is a gitlink without a .gitmodules entry, so a plain
@@ -323,3 +339,56 @@ install(TARGETS SubtitleGeneratorAI
     BUNDLE DESTINATION .)
 install(DIRECTORY "${CMAKE_SOURCE_DIR}/bin/" DESTINATION bin)
 install(DIRECTORY "${CMAKE_SOURCE_DIR}/models/" DESTINATION models)
+
+# Developer programs around the AI translator. They go to their own folder:
+# everything in bin/ ends up in the Windows packages.
+if(BUILD_TOOLS OR BUILD_APP_TESTS)
+    function(add_translator_program name source)
+        add_executable(${name} ${source}
+            src/core/OllamaClient.cpp
+            src/core/ContextualTranslator.cpp
+            src/core/SubtitleWriter.cpp
+            src/core/PhantomLines.cpp
+            src/core/VideoEmbedder.cpp
+            src/core/FfmpegLocator.cpp)
+        target_include_directories(${name} PRIVATE ${CMAKE_SOURCE_DIR}/src)
+        target_link_libraries(${name} PRIVATE Qt6::Core Qt6::Gui Qt6::Network)
+        if(NOT MSVC)
+            target_compile_options(${name} PRIVATE -Wall)
+        endif()
+        set_target_properties(${name} PROPERTIES
+            RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tools")
+    endfunction()
+endif()
+
+if(BUILD_TOOLS)
+    add_translator_program(translate_srt tools/translate_srt.cpp)
+endif()
+
+if(BUILD_APP_TESTS)
+    find_package(Qt6 REQUIRED COMPONENTS Test)
+    enable_testing()
+    add_translator_program(translator_tests tests/translator_tests.cpp)
+    target_link_libraries(translator_tests PRIVATE Qt6::Test)
+    add_test(NAME translator_tests COMMAND translator_tests)
+
+    # The whole app except main() and whisper.cpp.
+    set(_ui_sources ${SOURCES})
+    list(REMOVE_ITEM _ui_sources src/main.cpp)
+    add_executable(ui_tests tests/ui_tests.cpp ${_ui_sources} ${HEADERS} ${RESOURCES})
+    target_include_directories(ui_tests PRIVATE ${CMAKE_SOURCE_DIR}/src)
+    target_link_libraries(ui_tests PRIVATE
+        Qt6::Widgets Qt6::Concurrent Qt6::Network Qt6::Test)
+    if(WIN32)
+        target_link_libraries(ui_tests PRIVATE pdh psapi winmm dxgi)
+    elseif(APPLE)
+        target_link_libraries(ui_tests PRIVATE
+            "-framework IOKit" "-framework CoreFoundation")
+    endif()
+    if(NOT MSVC)
+        target_compile_options(ui_tests PRIVATE -Wall)
+    endif()
+    set_target_properties(ui_tests PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tools")
+    add_test(NAME ui_tests COMMAND ui_tests)
+endif()

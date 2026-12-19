@@ -19,7 +19,8 @@
 #include <QWindow>
 
 namespace {
-const char *kPageNames[] = {"Input", "Settings", "Progress", "About"};
+const char *kPageNames[] = {"Input", "Settings", "Progress", "Restyle",
+                            "About"};
 }
 
 MainWindow::MainWindow(QWidget *parent) : QWidget(parent) {
@@ -100,7 +101,7 @@ void MainWindow::offerFirstModel() {
   box.addButton("Later", QMessageBox::RejectRole);
   box.exec();
   if (box.clickedButton() == get) {
-    onTabSelected(1);
+    onTabSelected(SidebarWidget::Settings);
     m_settingsPanel->openModelManager();
   }
 }
@@ -193,6 +194,9 @@ void MainWindow::setupLayout() {
   m_stack->addWidget(m_inputPanel);
   m_stack->addWidget(m_settingsPanel);
   m_stack->addWidget(m_progressPanel);
+  m_restylePanel = new RestylePanel(
+      [this] { return m_settingsPanel->subtitleStyle(); }, m_stack);
+  m_stack->addWidget(m_restylePanel);
   m_aboutPanel = new AboutPanel(m_stack);
   m_stack->addWidget(m_aboutPanel);
   rsl->addWidget(m_stack, 1);
@@ -233,8 +237,14 @@ void MainWindow::setupLayout() {
   m_toastTimer.setSingleShot(true);
   connect(&m_toastTimer, &QTimer::timeout, m_toast, &QLabel::hide);
 
+  onSettingsChanged();
+  onTabSelected(SidebarWidget::Input);
+}
+
+void MainWindow::onSettingsChanged() {
   m_summaryLabel->setText(m_settingsPanel->summary());
-  onTabSelected(0);
+  m_inputPanel->setVideoHintVisible(m_settingsPanel->translator() ==
+                                    Translator::LocalLlm);
 }
 
 void MainWindow::setupConnections() {
@@ -246,15 +256,22 @@ void MainWindow::setupConnections() {
           &MainWindow::onStartProcessing);
   connect(m_inputPanel, &InputPanel::filesChanged, this,
           &MainWindow::updateBadges);
-  connect(m_settingsPanel, &SettingsPanel::settingsChanged, this, [this] {
-    m_summaryLabel->setText(m_settingsPanel->summary());
-  });
+  connect(m_settingsPanel, &SettingsPanel::settingsChanged, this,
+          &MainWindow::onSettingsChanged);
   connect(m_progressPanel, &ProgressPanel::pauseRequested, this,
           &MainWindow::onPauseProcessing);
   connect(m_progressPanel, &ProgressPanel::cancelRequested, this,
           &MainWindow::onCancelProcessing);
   connect(m_progressPanel, &ProgressPanel::addFilesRequested, this,
-          [this] { onTabSelected(0); });
+          [this] { onTabSelected(SidebarWidget::Input); });
+  connect(m_restylePanel, &RestylePanel::exportStarted, this,
+          &MainWindow::updateBadges);
+  connect(m_restylePanel, &RestylePanel::exportFinished, this,
+          [this](const QString &summary, bool ok) {
+            updateBadges();
+            if (m_stack->currentWidget() != m_restylePanel)
+              showToast(summary + ".", ok ? "success" : "error");
+          });
   connect(m_logPanel, &LogPanel::closeRequested, this,
           &MainWindow::toggleLogPanel);
 
@@ -289,18 +306,25 @@ void MainWindow::setupShortcuts() {
     sc->setContext(Qt::WindowShortcut);
     connect(sc, &QShortcut::activated, this, fn);
   };
-  for (int i = 0; i < 3; ++i)
-    add(QKeySequence(Qt::CTRL | (Qt::Key_1 + i)), [this, i] { onTabSelected(i); });
+  for (int i = SidebarWidget::Input; i <= SidebarWidget::Restyle; ++i)
+    add(QKeySequence(Qt::CTRL | (Qt::Key_1 + i)),
+        [this, i] { onTabSelected(i); });
   add(QKeySequence(Qt::CTRL | Qt::Key_O), [this] {
-    onTabSelected(0);
+    onTabSelected(SidebarWidget::Input);
     m_inputPanel->addFile();
   });
   add(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_O), [this] {
-    onTabSelected(0);
+    onTabSelected(SidebarWidget::Input);
     m_inputPanel->addFolder();
   });
-  add(QKeySequence(Qt::CTRL | Qt::Key_Return), [this] { onStartProcessing(); });
-  add(QKeySequence(Qt::CTRL | Qt::Key_Enter), [this] { onStartProcessing(); });
+  const auto start = [this] {
+    if (m_stack->currentIndex() == SidebarWidget::Restyle)
+      m_restylePanel->startExport();
+    else
+      onStartProcessing();
+  };
+  add(QKeySequence(Qt::CTRL | Qt::Key_Return), start);
+  add(QKeySequence(Qt::CTRL | Qt::Key_Enter), start);
   add(QKeySequence(Qt::CTRL | Qt::Key_QuoteLeft), [this] { toggleLogPanel(); });
   add(QKeySequence(Qt::CTRL | Qt::Key_M),
       [this] { m_settingsPanel->openModelManager(); });
@@ -312,7 +336,7 @@ void MainWindow::openPaths(const QStringList &paths) {
   if (paths.isEmpty())
     return;
   m_inputPanel->addPaths(paths);
-  onTabSelected(0);
+  onTabSelected(SidebarWidget::Input);
 }
 
 void MainWindow::onTabSelected(int index) {
@@ -324,7 +348,7 @@ void MainWindow::onTabSelected(int index) {
 bool MainWindow::confirmCanStart() {
   if (m_inputPanel->fileCount() == 0) {
     showToast("Add at least one video first.", "error");
-    onTabSelected(0);
+    onTabSelected(SidebarWidget::Input);
     return false;
   }
 
@@ -343,7 +367,7 @@ bool MainWindow::confirmCanStart() {
     box.addButton(QMessageBox::Cancel);
     box.exec();
     if (box.clickedButton() == open) {
-      onTabSelected(1);
+      onTabSelected(SidebarWidget::Settings);
       m_settingsPanel->openModelManager();
     }
     return false;
@@ -352,14 +376,22 @@ bool MainWindow::confirmCanStart() {
   const QString outDir = m_settingsPanel->outputDirectory();
   if (outDir.isEmpty() || !QDir().mkpath(outDir)) {
     showToast("Choose a writable output folder in Settings.", "error");
-    onTabSelected(1);
+    onTabSelected(SidebarWidget::Settings);
     return false;
   }
 
-  if (m_settingsPanel->translationEnabled() &&
+  const Translator translator = m_settingsPanel->translator();
+  if (translator == Translator::LocalLlm &&
+      (m_settingsPanel->llmEndpoint().isEmpty() ||
+       m_settingsPanel->llmModel().isEmpty())) {
+    showToast("Translation is on but no AI server or model is set.", "error");
+    onTabSelected(SidebarWidget::Settings);
+    return false;
+  }
+  if (translator == Translator::LibreTranslate &&
       m_settingsPanel->translationEndpoint().isEmpty()) {
     showToast("Translation is on but no server URL is set.", "error");
-    onTabSelected(1);
+    onTabSelected(SidebarWidget::Settings);
     return false;
   }
   return true;
@@ -375,15 +407,19 @@ void MainWindow::onStartProcessing() {
 
   QList<Job> jobs = m_inputPanel->buildJobs(
       outDir, model, m_settingsPanel->sourceLanguage(),
-      m_settingsPanel->targetLanguage(), m_settingsPanel->translationEnabled(),
+      m_settingsPanel->targetLanguage(), m_settingsPanel->translator(),
       m_settingsPanel->embedSubtitlesEnabled(),
-      m_settingsPanel->fastModeEnabled(), m_settingsPanel->subtitleFontName(),
-      m_settingsPanel->subtitleFontSize(), m_settingsPanel->subtitleFontColor(),
-      m_settingsPanel->subtitleOutlineThickness(),
-      m_settingsPanel->subtitleAlignment());
+      m_settingsPanel->fastModeEnabled());
   for (Job &j : jobs) {
     j.translationEndpoint = m_settingsPanel->translationEndpoint();
+    j.llmEndpoint = m_settingsPanel->llmEndpoint();
+    j.llmModel = m_settingsPanel->llmModel();
+    j.sourceLanguageName = m_settingsPanel->sourceLanguageName();
+    j.targetLanguageName = m_settingsPanel->targetLanguageName();
+    j.reuseExisting = m_settingsPanel->reuseExistingFiles();
     j.useGpu = m_settingsPanel->gpuEnabled();
+    j.style = m_settingsPanel->subtitleStyle();
+    j.styleSrt = m_settingsPanel->styleSrtEnabled();
   }
 
   m_queue->reset();
@@ -398,7 +434,7 @@ void MainWindow::onStartProcessing() {
   m_batchErrors = 0;
   setBusy(true);
   m_processor->start(parallel);
-  onTabSelected(2);
+  onTabSelected(SidebarWidget::Progress);
 
   setStatus(QString("Processing %1 file%2...")
                 .arg(jobs.size())
@@ -498,13 +534,17 @@ void MainWindow::setBusy(bool busy) {
 
 void MainWindow::updateBadges() {
   const int files = m_inputPanel->fileCount();
-  m_sidebar->setBadge(0, files > 0 ? QString::number(files) : QString());
+  m_sidebar->setBadge(SidebarWidget::Input,
+                      files > 0 ? QString::number(files) : QString());
   if (m_busy) {
     const int active = m_progressPanel->activeJobs();
-    m_sidebar->setBadge(2, active > 0 ? QString::number(active) : "...", true);
+    m_sidebar->setBadge(SidebarWidget::Progress,
+                        active > 0 ? QString::number(active) : "...", true);
   } else {
-    m_sidebar->setBadge(2, QString());
+    m_sidebar->setBadge(SidebarWidget::Progress, QString());
   }
+  m_sidebar->setBadge(SidebarWidget::Restyle,
+                      m_restylePanel->isExporting() ? "..." : QString(), true);
 }
 
 void MainWindow::setStatus(const QString &text, const QString &role) {
@@ -572,10 +612,12 @@ void MainWindow::resizeEvent(QResizeEvent *e) {
 }
 
 void MainWindow::closeEvent(QCloseEvent *e) {
-  if (m_busy &&
-      QMessageBox::question(this, "Quit",
-                            "Subtitles are still being generated. Quit "
-                            "anyway?") != QMessageBox::Yes) {
+  const bool exporting = m_restylePanel->isExporting();
+  if ((m_busy || exporting) &&
+      QMessageBox::question(
+          this, "Quit",
+          QString("Subtitles are still being %1. Quit anyway?")
+              .arg(m_busy ? "generated" : "exported")) != QMessageBox::Yes) {
     e->ignore();
     return;
   }
@@ -585,6 +627,7 @@ void MainWindow::closeEvent(QCloseEvent *e) {
   m_settingsPanel->saveSettings();
 
   m_processor->cancel();
+  m_restylePanel->cancelExport();
   m_monitorWorker->stopWorker();
   e->accept();
 }

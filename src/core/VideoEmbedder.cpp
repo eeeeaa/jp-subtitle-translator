@@ -1,12 +1,13 @@
 #include "VideoEmbedder.h"
 #include "FfmpegLocator.h"
-#include <QCoreApplication>
+#include "SubtitleWriter.h"
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QProcess>
 #include <QRegularExpression>
 #include <QStandardPaths>
+#include <QUuid>
 
 VideoEmbedder::VideoEmbedder(const QString &ffmpegPath, QObject *parent)
     : QObject(parent), m_ffmpegPath(ffmpegPath) {}
@@ -34,11 +35,10 @@ static double probeDurationSeconds(const QString &videoPath) {
 }
 
 bool VideoEmbedder::embed(const QString &videoPath, const QString &srtPath,
-                          const QString &outputPath, const Job &job,
-                          EmbedMode mode) {
+                          const QString &outputPath,
+                          const SubtitleStyle &style) {
   m_cancelled = false;
-  emit logMessage(QString("Embedding subtitles [%1]: %2")
-                      .arg(mode == EmbedMode::HardSub ? "hard" : "soft")
+  emit logMessage(QString("Embedding subtitles: %1")
                       .arg(QFileInfo(videoPath).fileName()));
 
   if (m_ffmpegPath.isEmpty()) {
@@ -52,65 +52,40 @@ bool VideoEmbedder::embed(const QString &videoPath, const QString &srtPath,
 
   QDir().mkpath(QFileInfo(outputPath).absolutePath());
 
-  // The subtitles filter takes a path inside a filter graph, where ':', '\',
+  // The subtitles filter takes a path inside a filter graph, where ':', '\\',
   // '\'' , ',' and '[' all need multi-level escaping. Rather than escape the
-  // user's path (which breaks on names like "Don't stop.mp4"), copy the SRT to
-  // a temp file with a plain name and run FFmpeg from that folder.
+  // user's path (which breaks on names like "Don't stop.mp4"), write a temp
+  // file with a plain name and run FFmpeg from that folder.
   const QString tempDir =
       QStandardPaths::writableLocation(QStandardPaths::TempLocation) +
       "/SubtitleGeneratorAI";
   QDir().mkpath(tempDir);
-  // Job ids restart at 1 in every process: include the PID so two running
-  // copies of the app don't overwrite each other's temp files.
-  const QString tempSrtName = QString("embed_%1_%2.srt")
-                                  .arg(QCoreApplication::applicationPid())
-                                  .arg(job.id);
-  const QString tempSrt = tempDir + "/" + tempSrtName;
-  QFile::remove(tempSrt);
-  if (!QFile::copy(srtPath, tempSrt)) {
+  const QString tempName =
+      "embed_" + QUuid::createUuid().toString(QUuid::Id128) + ".ass";
+  const QString tempAss = tempDir + "/" + tempName;
+  if (!SubtitleWriter().writeAss(SubtitleWriter::parseSrt(srtPath), tempAss,
+                                 style)) {
     emit failed(QString("Could not prepare subtitle file for embedding: %1")
-                    .arg(tempSrt));
+                    .arg(tempAss));
     return false;
   }
 
   QStringList args;
   args << "-hide_banner" << "-y" << "-i" << QDir::toNativeSeparators(videoPath);
-
-  if (mode == EmbedMode::HardSub) {
-    // Applying FFmpeg force_style for the subtitle aesthetic options
-    // ASS colours are &HAABBGGRR, while the UI stores RRGGBB.
-    const QString rgb = job.fontColorHex.rightJustified(6, '0').right(6);
-    const QString bgr = rgb.mid(4, 2) + rgb.mid(2, 2) + rgb.mid(0, 2);
-    QString forceStyle = QString("Fontname=%1,Fontsize=%2,PrimaryColour=&H00%3&"
-                                 ",Outline=%4,Alignment=%5")
-                             .arg(job.fontName)
-                             .arg(job.fontSize)
-                             .arg(bgr)
-                             .arg(job.outlineThickness)
-                             .arg(job.alignment);
-
-    // Map only the first video stream and any audio. "-map 0" also pulls in
-    // data tracks (phone/camera metadata, timecode), font attachments and
-    // bitmap subtitles (PGS/VobSub) that the MP4 muxer rejects, which made
-    // burning fail on many longer recordings.
-    args << "-map" << "0:v:0" << "-map" << "0:a?";
-    args << "-vf"
-         << QString("subtitles=%1:force_style='%2'").arg(tempSrtName, forceStyle)
-                // libx264 + yuv420p rejects odd frame sizes (e.g. 1080x1351):
-                // round down to even dimensions.
-                + ",scale=trunc(iw/2)*2:trunc(ih/2)*2";
-    // yuv420p keeps the result playable everywhere (10-bit/4:4:4 sources would
-    // otherwise produce High 10 / High 4:4:4 H.264 that many players refuse).
-    args << "-c:v" << "libx264" << "-crf" << "18" << "-preset" << "medium"
-         << "-pix_fmt" << "yuv420p";
-    args << "-c:a" << "aac" << "-b:a" << "192k";
-  } else {
-    args << "-i" << tempSrtName;
-    args << "-map" << "0:v:0" << "-map" << "0:a?" << "-map" << "1:0";
-    args << "-c:v" << "copy" << "-c:a" << "aac" << "-b:a" << "192k";
-    args << "-c:s" << "mov_text";
-  }
-
+  // Map only the first video stream and any audio. "-map 0" also pulls in
+  // data tracks (phone/camera metadata, timecode), font attachments and
+  // bitmap subtitles (PGS/VobSub) that the MP4 muxer rejects, which made
+  // burning fail on many longer recordings.
+  args << "-map" << "0:v:0" << "-map" << "0:a?";
+  // libx264 + yuv420p rejects odd frame sizes (e.g. 1080x1351): round down to
+  // even dimensions.
+  args << "-vf"
+       << "subtitles=" + tempName + ",scale=trunc(iw/2)*2:trunc(ih/2)*2";
+  // yuv420p keeps the result playable everywhere (10-bit/4:4:4 sources would
+  // otherwise produce High 10 / High 4:4:4 H.264 that many players refuse).
+  args << "-c:v" << "libx264" << "-crf" << "18" << "-preset" << "medium"
+       << "-pix_fmt" << "yuv420p";
+  args << "-c:a" << "aac" << "-b:a" << "192k";
   args << "-movflags" << "+faststart";
   args << QDir::toNativeSeparators(outputPath);
 
@@ -122,7 +97,7 @@ bool VideoEmbedder::embed(const QString &videoPath, const QString &srtPath,
   proc.start(m_ffmpegPath, args);
 
   if (!proc.waitForStarted(5000)) {
-    QFile::remove(tempSrt);
+    QFile::remove(tempAss);
     emit failed(QString("FFmpeg failed to start: %1").arg(proc.errorString()));
     return false;
   }
@@ -161,7 +136,7 @@ bool VideoEmbedder::embed(const QString &videoPath, const QString &srtPath,
     if (isCancelled()) {
       proc.kill();
       proc.waitForFinished(2000);
-      QFile::remove(tempSrt);
+      QFile::remove(tempAss);
       QFile::remove(outputPath);
       emit failed("Embedding cancelled");
       return false;
@@ -170,7 +145,7 @@ bool VideoEmbedder::embed(const QString &videoPath, const QString &srtPath,
     consume(QString::fromLocal8Bit(proc.readAll()));
   }
   consume(QString::fromLocal8Bit(proc.readAll()));
-  QFile::remove(tempSrt);
+  QFile::remove(tempAss);
 
   if (proc.exitStatus() != QProcess::NormalExit || proc.exitCode() != 0) {
     // The last few lines of FFmpeg's output carry the actual reason.
